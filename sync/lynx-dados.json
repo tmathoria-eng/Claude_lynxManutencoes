@@ -1,8 +1,8 @@
 {
   "version": "1.9.0",
   "dbVersion": "1.7.3",
-  "date": "10/12/2026, 13:16:35",
-  "timestamp": 1796908595047,
+  "date": "10/12/2026, 14:35:51",
+  "timestamp": 1796913351560,
   "database": {
     "entries": [
       {
@@ -3957,6 +3957,11 @@
       "code": "M112",
       "note": "Amostras de óleo, dos três sistemas hidráulicos.",
       "date": "05/05/2026, 17:00:48"
+    },
+    {
+      "code": "M119",
+      "note": "Pressão de teste do saco: 0,069 bar (1,0 lbf/in²). Estabilizar 30 min, manter pressurizado 3 h. Passa se após 3 h a pressão estiver entre 0,052 e 0,069 bar (0,75–1,0 lbf/in²); abaixo de 0,052 bar o saco reprova e deve ser substituído. Nunca ultrapassar a pressão de teste — parte as juntas e os doublers dos painéis. Kit de teste P/N WG1388-1965-047; 40 g de giz C57 (seco 30 min a 70 °C). PROC 95-61-00-02-340A-B.",
+      "date": "10/12/2026, 14:35:51"
     }
   ]
 }
