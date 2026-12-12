@@ -2126,6 +2126,7 @@ input[type=number]::-webkit-inner-spin-button { -webkit-appearance: none; margin
       </div>
       <p id="sync-token-state" style="color:var(--text-dim);margin-top:10px">Sem token guardado.</p>
       <div class="data-warning">⚠️ <strong>O token fica só neste navegador</strong> (localStorage). Nunca é enviado para mais lado nenhum além da API do GitHub (api.github.com) e nunca deve ser partilhado nem colado no código. Sem token guardado não é possível enviar dados; ler os dados sincronizados funciona sem token porque o repositório é público.</div>
+      <div class="data-warning">🛡️ <strong>Salvaguarda ativa (v1.9.1):</strong> antes de enviar, a app lê a versão guardada e avisa se ela for mais recente ou tiver divergido — nunca sobrescreve em silêncio. Antes de qualquer sobrescrita, guarda uma cópia recuperável da versão anterior.</div>
       <p style="color:var(--text-dim)">Os dados sincronizados ficam no ficheiro <code>sync/lynx-dados.json</code> no repositório <code>tmathoria-eng/Claude_lynxManutencoes</code> (branch <code>main</code>).</p>
       <p id="sync-msg" style="margin-bottom:0"></p>
     </div>
@@ -2222,7 +2223,7 @@ const selectedCameraCodes = new Set(); // multi-select for camera
 let completedSet = new Set(); // codes marked as done (opção 3)
 
 // ===== v1.8.0 =====
-const APP_VERSION = '1.9.0';
+const APP_VERSION = '1.9.1';
 const DB_VERSION = '1.7.3';
 let completedInfo = {}; // code -> {date, tech, ni, hours}
 let ptggHistory = [];
@@ -5279,7 +5280,8 @@ const SYNC_REPO = 'tmathoria-eng/Claude_lynxManutencoes';
 const SYNC_PATH = 'sync/lynx-dados.json';
 const SYNC_BRANCH = 'main';
 const SYNC_API = 'https://api.github.com/repos/' + SYNC_REPO + '/contents/' + SYNC_PATH;
-const SYNC_COMMIT_MSG = 'Sincronização de dados do Lynx (v1.9.0)';
+const SYNC_COMMIT_MSG = 'Sincronização de dados do Lynx (v1.9.1)';
+const SYNC_BACKUP_DIR = 'sync/backups';
 
 function getGithubToken() { return localStorage.getItem('lynx_github_token') || ''; }
 function getLastSync() { return localStorage.getItem('lynx_last_sync') || ''; }
@@ -5355,6 +5357,43 @@ function syncErrorText(err) {
   return 'Erro: ' + (err && err.message ? err.message : 'desconhecido');
 }
 
+
+// ===== v1.9.1 — SALVAGUARDA ANTES DO ENVIO =====
+// Antes de enviar, a app lê a versão guardada no GitHub e compara-a com a
+// última versão que ESTE navegador enviou ou leu (lynx_sync_base_ts).
+// Se a versão guardada for mais recente ou tiver divergido, avisa e só
+// sobrescreve com confirmação explícita. Antes de qualquer sobrescrita,
+// guarda uma cópia recuperável da versão anterior em sync/backups/.
+function getSyncBaseTs() {
+  const v = parseInt(localStorage.getItem('lynx_sync_base_ts') || '0', 10);
+  return isNaN(v) ? 0 : v;
+}
+function setSyncBaseTs(ts) {
+  if (ts) localStorage.setItem('lynx_sync_base_ts', String(ts));
+}
+function syncBackupPath() {
+  const d = new Date();
+  const pad = n => String(n).padStart(2, '0');
+  return SYNC_BACKUP_DIR + '/lynx-dados-' + d.getFullYear() + pad(d.getMonth() + 1) + pad(d.getDate()) +
+    '-' + pad(d.getHours()) + pad(d.getMinutes()) + pad(d.getSeconds()) + '.json';
+}
+// Decide se enviar sobrescreveria uma versão guardada mais recente/divergente.
+function syncRemoteIsNewer(remoteTs, baseTs) {
+  if (!remoteTs) return false;          // sem data legível: não bloquear
+  if (!baseTs) return true;             // este navegador nunca sincronizou: divergência possível
+  return remoteTs > baseTs;             // guardada depois da última sincronização deste navegador
+}
+async function saveRemoteBackupCopy(token, remoteContentB64) {
+  const path = syncBackupPath();
+  const res = await fetch('https://api.github.com/repos/' + SYNC_REPO + '/contents/' + path, {
+    method: 'PUT',
+    headers: { 'Authorization': 'Bearer ' + token, 'Accept': 'application/vnd.github+json', 'Content-Type': 'application/json' },
+    body: JSON.stringify({ message: 'Cópia de segurança antes de sobrescrever (' + path + ')', content: remoteContentB64.replace(/\s/g, ''), branch: SYNC_BRANCH })
+  });
+  if (!res.ok) throw new Error('github-' + res.status);
+  return path;
+}
+
 async function syncNow() {
   const token = getGithubToken();
   if (!token) {
@@ -5367,17 +5406,45 @@ async function syncNow() {
     const json = JSON.stringify(backup, null, 2);
     const content = b64encodeUnicode(json);
 
-    // Obter o sha atual do ficheiro (se existir) — é obrigatório no PUT para atualizar
+    // Ler primeiro a versão guardada (sha + conteúdo) — salvaguarda v1.9.1
     let sha = null;
+    let remoteContent = null;
     const getRes = await fetch(SYNC_API + '?ref=' + SYNC_BRANCH, {
       headers: { 'Authorization': 'Bearer ' + token, 'Accept': 'application/vnd.github+json' }
     });
     if (getRes.status === 200) {
       const existing = await getRes.json();
       sha = existing.sha;
+      remoteContent = existing.content || null;
+      // Comparar com a última versão que este navegador enviou/leu
+      let remoteBackup = null;
+      try { remoteBackup = remoteContent ? JSON.parse(b64decodeUnicode(remoteContent)) : null; } catch (e) { remoteBackup = null; }
+      const remoteTs = remoteBackup ? (remoteBackup.timestamp || 0) : 0;
+      if (syncRemoteIsNewer(remoteTs, getSyncBaseTs())) {
+        const dbCount = remoteBackup && remoteBackup.database && Array.isArray(remoteBackup.database.entries) ? remoteBackup.database.entries.length : '?';
+        const avCount = remoteBackup && Array.isArray(remoteBackup.avarias) ? remoteBackup.avarias.length : '?';
+        const ok = await confirmDlg('⚠️ VERSÃO GUARDADA MAIS RECENTE',
+          'A versão guardada no GitHub é mais recente do que a última\n' +
+          'sincronização deste navegador — pode ter dados de outro\n' +
+          'dispositivo que este navegador ainda não leu.\n\n' +
+          'Versão guardada: ' + (remoteBackup.date || 'data desconhecida') + '\n' +
+          '  • Base de dados: ' + dbCount + ' registos\n' +
+          '  • Avarias: ' + avCount + '\n\n' +
+          'Se enviares agora, sobrescreves essa versão. Uma cópia de\n' +
+          'segurança dela fica guardada antes, mas o recomendado é\n' +
+          'cancelar e usar «LER DADOS SINCRONIZADOS» primeiro.\n\n' +
+          'Sobrescrever mesmo assim?', 'Sim, sobrescrever');
+        if (!ok) { syncMsg('Envio cancelado para não sobrescrever a versão guardada. Nada foi alterado.'); return; }
+      }
+      // Cópia recuperável da versão anterior antes de qualquer sobrescrita
+      if (remoteContent) {
+        syncMsg('⏳ A guardar cópia de segurança da versão anterior…');
+        await saveRemoteBackupCopy(token, remoteContent);
+      }
     } else if (getRes.status !== 404) {
       throw new Error('github-' + getRes.status);
     }
+    syncMsg('⏳ A sincronizar…');
 
     const body = { message: SYNC_COMMIT_MSG, content: content, branch: SYNC_BRANCH };
     if (sha) body.sha = sha;
@@ -5391,6 +5458,7 @@ async function syncNow() {
 
     const now = new Date().toLocaleString('pt-PT');
     localStorage.setItem('lynx_last_sync', now);
+    setSyncBaseTs(backup.timestamp);
     updateSyncStatus();
     syncMsg('✅ Sincronização concluída — ' + now);
     toast('✅ Dados sincronizados com o GitHub');
@@ -5448,6 +5516,9 @@ async function fetchSyncedData() {
     if (!ok2) { syncMsg('Operação cancelada. Nada foi alterado.'); return; }
 
     applySyncedBackup(backup);
+    setSyncBaseTs(backup.timestamp);
+    localStorage.setItem('lynx_last_sync', new Date().toLocaleString('pt-PT'));
+    updateSyncStatus();
     syncMsg('✅ Dados sincronizados importados — ' + dbCount + ' registos · ' + wpCount + ' WP arquivados · ' + noteCount + ' notas.');
     toast('✅ Dados sincronizados importados');
     closeModal('sync-modal');
